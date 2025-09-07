@@ -1,0 +1,142 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Scalp Scanner Web UI</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+<body>
+  <header>
+    <h1>⚡ Scalp Scanner (Pre/Regular/AH)</h1>
+    <p>Filters: $2 - $40, gain ≥ 3% by default (editable in <code>config.py</code> or env).</p>
+  </header>
+
+  <section class="controls">
+    <textarea id="symbols" placeholder="Paste symbols (comma or space separated). Leave blank to use defaults."></textarea>
+    <button id="start">Start Scan</button>
+    <button id="stop">Stop</button>
+    <span id="status">idle</span>
+  </section>
+
+  <section>
+    <table id="movers">
+      <thead>
+        <tr>
+          <th>Symbol</th>
+          <th>Price</th>
+          <th>% From Prev Close</th>
+          <th>Signal</th>
+          <th>Mini-Chart</th>
+        </tr>
+      </thead>
+      <tbody></tbody>
+    </table>
+  </section>
+
+  <div id="detail">
+    <h2 id="detailTitle">—</h2>
+    <canvas id="chart"></canvas>
+    <pre id="signalBox"></pre>
+  </div>
+
+<script>
+let timer = null;
+let chart = null;
+const tbody = document.querySelector("#movers tbody");
+const statusSpan = document.getElementById("status");
+const chartEl = document.getElementById("chart");
+const signalBox = document.getElementById("signalBox");
+const detailTitle = document.getElementById("detailTitle");
+
+async function post(url, body) {
+  const r = await fetch(url, {
+    method: "POST",
+    headers: {"Content-Type":"application/json"},
+    body: JSON.stringify(body || {})
+  });
+  return await r.json();
+}
+
+async function scanOnce() {
+  statusSpan.textContent = "scanning...";
+  const symbolsText = document.getElementById("symbols").value.trim();
+  let symbols = null;
+  if (symbolsText.length > 0) {
+    symbols = symbolsText.replace(/\s+/g, ",").split(",").map(s => s.trim().toUpperCase()).filter(Boolean);
+  }
+  const data = await post("/api/scan", {symbols});
+  renderTable(data.movers || []);
+  statusSpan.textContent = "ok " + new Date().toLocaleTimeString();
+}
+
+function renderTable(rows) {
+  tbody.innerHTML = "";
+  for (const r of rows.slice(0, 50)) {
+    const tr = document.createElement("tr");
+    tr.innerHTML = \`
+      <td><button class="symbtn" data-sym="\${r.symbol}">\${r.symbol}</button></td>
+      <td>\$ \${r.price}</td>
+      <td class="\${r.pct>=0?'up':'down'}">\${r.pct}%</td>
+      <td class="sigcell">—</td>
+      <td><canvas id="mini-\${r.symbol}" width="180" height="35"></canvas></td>
+    \`;
+    tbody.appendChild(tr);
+    drawMini(r.symbol);
+    tr.querySelector(".symbtn").addEventListener("click", () => loadDetail(r.symbol));
+  }
+}
+
+async function drawMini(symbol) {
+  // Pull short candles for sparkline
+  const res = await post("/api/candles", {symbol, resolution: "1", span_minutes: 30});
+  const c = res.candles || {};
+  const prices = c.c || [];
+  const ctx = document.getElementById("mini-"+symbol);
+  if (!ctx || prices.length === 0) return;
+  const mini = new Chart(ctx, {
+    type: "line",
+    data: { labels: prices.map((_,i)=>i), datasets: [{ data: prices, pointRadius: 0, borderWidth: 1 }] },
+    options: { animation: false, responsive: false, plugins: { legend: { display: false }}, scales: { x: {display:false}, y:{display:false} } }
+  });
+  // Update signal cell
+  const tr = ctx.closest("tr");
+  if (tr && res.signal) {
+    tr.querySelector(".sigcell").textContent = res.signal.signal + " · " + res.signal.reason;
+  }
+}
+
+async function loadDetail(symbol) {
+  const res = await post("/api/candles", {symbol, resolution: "1", span_minutes: 120});
+  const c = res.candles || {};
+  const t = (c.t || []).map(ts => new Date(ts*1000).toLocaleTimeString());
+  const o = c.o || [], h = c.h || [], l = c.l || [], close = c.c || [];
+  detailTitle.textContent = symbol + " — last " + (close.length) + " mins";
+  if (chart) { chart.destroy(); }
+  chart = new Chart(chartEl, {
+    type: "line",
+    data: {
+      labels: t,
+      datasets: [
+        { label: "Close", data: close, pointRadius: 0, borderWidth: 2 }
+      ]
+    },
+    options: { animation:false, plugins: { legend: { display: true }}, scales: { x: {display:true} } }
+  });
+  signalBox.textContent = JSON.stringify(res.signal || {}, null, 2);
+}
+
+document.getElementById("start").addEventListener("click", async () => {
+  clearInterval(timer);
+  await scanOnce();
+  timer = setInterval(scanOnce, 5000);
+});
+document.getElementById("stop").addEventListener("click", () => {
+  clearInterval(timer);
+  statusSpan.textContent = "stopped";
+});
+</script>
+
+</body>
+</html>
